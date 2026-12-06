@@ -170,7 +170,9 @@ export const getClips = createServerFn({ method: "GET" })
     const { data: clips } = await context.supabase.from("generated_clips").select("*").eq("job_id", job.id).order("rank");
     const list = clips ?? [];
     const paths = list.map((c) => c.storage_path);
-    const signed = paths.length ? (await context.supabase.storage.from("clips").createSignedUrls(paths, 60 * 60 * 6)).data ?? [] : [];
+    const bucket = context.supabase.storage.from("clips");
+    const signed = paths.length ? (await bucket.createSignedUrls(paths, 60 * 60 * 6)).data ?? [] : [];
+    const dl = paths.length ? (await bucket.createSignedUrls(paths, 60 * 60 * 6, { download: true })).data ?? [] : [];
     return {
       job,
       videoName: video?.file_name ?? "",
@@ -184,6 +186,7 @@ export const getClips = createServerFn({ method: "GET" })
         duration: Number(c.duration_seconds),
         sizeBytes: c.size_bytes,
         url: signed[i]?.signedUrl ?? null,
+        downloadUrl: dl[i]?.signedUrl ?? null,
       })),
     };
   });
