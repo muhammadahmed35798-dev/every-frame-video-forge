@@ -73,7 +73,7 @@ function UploadPage() {
       const { Upload } = await import("tus-js-client");
       await new Promise<void>((resolve, reject) => {
         const up = new Upload(file, {
-          endpoint: `${import.meta.env.VITE_SUPABASE_URL}/storage/v1/upload/resumable`,
+          endpoint: `${import.meta.env['VITE_SUPABASE_URL']}/storage/v1/upload/resumable`,
           retryDelays: [0, 2000, 5000, 10000, 20000, 30000, 60000],
           headers: { authorization: `Bearer ${token}`, "x-upsert": "true" },
           uploadDataDuringCreation: true,
