@@ -1,15 +1,15 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { queryOptions, useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
 import { toast } from "sonner";
-import { getSettings, saveSettings } from "@/lib/videos.functions";
+import { saveSettings } from "@/lib/videos.functions";
 import { ABSOLUTE_MAX_UPLOAD_GB } from "@/lib/clip-selection";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { settingsQuery } from "@/lib/queries";
 
-export const settingsQuery = queryOptions({ queryKey: ["settings"], queryFn: () => getSettings() });
 
 export const Route = createFileRoute("/_authenticated/settings")({
   head: () => ({ meta: [{ title: "Settings — ClipMind AI" }, { name: "description", content: "Upload and clip preferences." }, { property: "og:title", content: "Settings — ClipMind AI" }, { property: "og:description", content: "Upload and clip preferences." }, { property: "og:type", content: "website" }, { name: "twitter:card", content: "summary" }] }),
