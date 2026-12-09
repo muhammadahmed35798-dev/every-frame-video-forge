@@ -1,3 +1,4 @@
 # Roadmap
-- [ ] Deploy `worker/` to a host (Railway/Fly/VPS) with APP_URL and WORKER_API_KEY — waits on the user
+- [x] Deploy `worker/` to a host (Railway) with APP_URL and WORKER_API_KEY — worker claimed and completed a job (2 clips)
 - [x] End-to-end test with a real video (9.4 min test video → 4 clips, previews play, download verified)
+- [x] Live site re-published so it holds the current WORKER_API_KEY (it was rejecting the worker with 401)
