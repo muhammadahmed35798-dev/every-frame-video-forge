@@ -56,6 +56,53 @@ export function snapToLines(
   return { start: Math.max(0, s - padSec), end: e + padSec };
 }
 
+export type Silence = { start: number; end: number };
+
+/**
+ * Splits one section into transcription windows whose edges land on real speech pauses,
+ * so every window's text carries an honest time span (the speech models return no timestamps).
+ * `silences` must be in the same absolute seconds as the section bounds. Windows stay contiguous.
+ */
+export function planWindows(
+  sectionStart: number,
+  sectionEnd: number,
+  silences: Silence[],
+  target = 25,
+  min = 8,
+  max = 45,
+): Segment[] {
+  const out: Segment[] = [];
+  const gaps = silences
+    .filter((s) => s.end > s.start)
+    .map((s) => ({ start: s.start, end: s.end }))
+    .sort((a, b) => a.start - b.start);
+
+  let cursor = sectionStart;
+  let idx = 0;
+  while (cursor < sectionEnd - 0.05) {
+    const desired = cursor + target;
+    const limit = Math.min(sectionEnd, cursor + max);
+    const floor = cursor + min;
+    let cut = limit;
+    let best = Infinity;
+    for (const g of gaps) {
+      const at = (g.start + g.end) / 2;
+      if (at <= floor || at > limit) continue;
+      const d = Math.abs(at - desired);
+      if (d < best) {
+        best = d;
+        cut = at;
+      }
+    }
+    // A trailing sliver is merged into this window instead of becoming its own.
+    if (sectionEnd - cut < min) cut = sectionEnd;
+    out.push({ idx, start: cursor, end: cut });
+    cursor = cut;
+    idx += 1;
+  }
+  return out;
+}
+
 export type Candidate = { id: string; start: number; end: number; score: number };
 
 /**

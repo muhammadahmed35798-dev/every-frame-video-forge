@@ -45,6 +45,35 @@ function run(cmd, args) {
   });
 }
 
+/** Same as run(), but resolves with stdout + stderr (needed by silencedetect, which logs to stderr). */
+function runLogged(cmd, args) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "", err = "";
+    p.stdout.on("data", (d) => (out += d));
+    p.stderr.on("data", (d) => { err += d; if (err.length > 400000) err = err.slice(-200000); });
+    p.on("close", (code) => (code === 0 ? resolve(out + "\n" + err) : reject(new Error(`${cmd} exited ${code}: ${err.slice(-1500)}`))));
+  });
+}
+
+/** Speech pauses in one audio file, in seconds relative to that file. */
+async function silencesOf(audioPath) {
+  const text = await runLogged("ffmpeg", ["-hide_banner", "-nostats", "-i", audioPath, "-af", "silencedetect=noise=-30dB:d=0.35", "-f", "null", "-"]);
+  const out = [];
+  let cur = null;
+  for (const line of text.split("\n")) {
+    const s = /silence_start:\s*(-?[\d.]+)/.exec(line);
+    if (s) { cur = { start: Math.max(0, Number(s[1])), end: null }; continue; }
+    const e = /silence_end:\s*(-?[\d.]+)/.exec(line);
+    if (e && cur) {
+      cur.end = Number(e[1]);
+      if (cur.end > cur.start) out.push({ start: cur.start, end: cur.end });
+      cur = null;
+    }
+  }
+  return out;
+}
+
 async function mapLimit(items, limit, fn) {
   let i = 0;
   const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
@@ -87,16 +116,27 @@ async function processJob({ job, video, settings }) {
     const conc = concurrencyFor(duration);
     console.log(`${segments.length} sections, concurrency ${conc}`);
 
-    // 3. Extract audio + transcribe every section not already done (resumes after failures).
+    // 3. Transcribe every section not already done, in windows that end on real speech
+    //    pauses: the speech models return no timestamps, so a window's own span is its timing.
     await api("stage", { jobId: job.id, stage: "extracting_audio" });
     await mapLimit(segments.filter((s) => !s.transcribed), conc, async (s) => {
       const out = path.join(dir, `a${s.idx}.mp3`);
       await run("ffmpeg", ["-y", "-v", "error", "-ss", String(s.start_sec), "-to", String(s.end_sec), "-i", src, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k", out]);
-      const form = new FormData();
-      form.set("jobId", job.id);
-      form.set("idx", String(s.idx));
-      form.set("audio", new Blob([await readFile(out)], { type: "audio/mpeg" }), `a${s.idx}.mp3`);
-      await api("transcribe", null, { form });
+      const { windows } = await api("windows", { jobId: job.id, idx: s.idx, silences: await silencesOf(out) });
+      for (const [w, win] of windows.entries()) {
+        const part = path.join(dir, `a${s.idx}-${w}.mp3`);
+        await run("ffmpeg", ["-y", "-v", "error", "-ss", String(win.start - s.start_sec), "-t", String(win.end - win.start), "-i", out, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k", part]);
+        const form = new FormData();
+        form.set("jobId", job.id);
+        form.set("idx", String(s.idx));
+        form.set("win", String(w));
+        form.set("startSec", String(win.start));
+        form.set("endSec", String(win.end));
+        form.set("final", String(w === windows.length - 1));
+        form.set("audio", new Blob([await readFile(part)], { type: "audio/mpeg" }), `a${s.idx}-${w}.mp3`);
+        await api("transcribe", null, { form });
+        await rm(part, { force: true });
+      }
       await rm(out, { force: true });
     });
 

@@ -33,6 +33,7 @@ use the editor.
 - Heavy video work (download, ffmpeg, long jobs) runs in the external `worker/` (Node + ffmpeg, Docker); the app never processes video in a request. Why: hosted functions have short time limits.
 - Worker talks to the app only via `/api/public/worker/$action`, authenticated with the `WORKER_API_KEY` bearer. AI calls (transcription, moment analysis) stay in the app via the Lovable AI Gateway so no AI key lives on the worker.
 - Videos are split into fixed sections with original timestamps (`planSegments`); per-section progress lives in `job_segments` so failed jobs resume. Ranking refuses to run until every section is analyzed, so nothing is skipped.
+- The gateway's speech models return no timestamps, so transcript timing comes from silence-aligned windows (`planWindows`) that the worker transcribes one at a time; a transcript line must never span a whole section. Why: clip boundaries are derived from line timing.
 - Uploads go straight from the browser to storage with resumable (tus) uploads; limits are file-size only (user setting, capped by storage capacity), never duration.
 - Job progress shown in the UI comes only from job counters written by the backend (`computeProgress`), never timers.
 - Selection logic lives in `src/lib/clip-selection.ts` with tests in `src/test/clip-selection.test.ts`.

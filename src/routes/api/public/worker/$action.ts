@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import { verifyWorker } from "@/lib/worker.server";
-import { computeProgress, planSegments, selectMoments, snapToLines, type TranscriptLine } from "@/lib/clip-selection";
+import { computeProgress, planSegments, planWindows, selectMoments, snapToLines, type TranscriptLine } from "@/lib/clip-selection";
 
 const LEASE_SECONDS = 600;
 
@@ -79,25 +79,86 @@ export const Route = createFileRoute("/api/public/worker/$action")({
               const { data: segments } = await db.from("job_segments").select("idx,start_sec,end_sec,transcribed,analyzed").eq("job_id", b.jobId).order("idx");
               return Response.json({ segments: segments ?? [] });
             }
+            case "windows": {
+              const b = z
+                .object({
+                  jobId: z.string().uuid(),
+                  idx: z.coerce.number().int().min(0),
+                  silences: z.array(z.object({ start: z.number().min(0), end: z.number().min(0) })).max(20000).default([]),
+                })
+                .parse(await request.json());
+              const job = await assertRunning(b.jobId);
+              const { data: seg } = await db.from("job_segments").select("*").eq("job_id", b.jobId).eq("idx", b.idx).single();
+              if (!seg) throw new HttpError(404, "segment missing");
+              const base = Number(seg.start_sec);
+              const windows = planWindows(
+                base,
+                Number(seg.end_sec),
+                b.silences.map((s) => ({ start: base + s.start, end: base + s.end })),
+              );
+              return Response.json({ windows });
+            }
             case "transcribe": {
               const form = await request.formData();
-              const meta = z.object({ jobId: z.string().uuid(), idx: z.coerce.number().int().min(0) }).parse({ jobId: form.get("jobId"), idx: form.get("idx") });
+              const meta = z
+                .object({
+                  jobId: z.string().uuid(),
+                  idx: z.coerce.number().int().min(0),
+                  win: z.coerce.number().int().min(0).default(0),
+                  startSec: z.coerce.number().min(0),
+                  endSec: z.coerce.number().min(0),
+                  final: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
+                })
+                .parse({
+                  jobId: form.get("jobId"),
+                  idx: form.get("idx"),
+                  win: form.get("win") ?? 0,
+                  startSec: form.get("startSec"),
+                  endSec: form.get("endSec"),
+                  final: form.get("final") ?? "false",
+                });
               const file = form.get("audio");
               if (!(file instanceof Blob)) throw new HttpError(400, "audio missing");
               const job = await assertRunning(meta.jobId);
               const { data: seg } = await db.from("job_segments").select("*").eq("job_id", meta.jobId).eq("idx", meta.idx).single();
               if (!seg) throw new HttpError(404, "segment missing");
+              const segStart = Number(seg.start_sec);
+              const segEnd = Number(seg.end_sec);
+              if (meta.startSec >= meta.endSec || meta.startSec < segStart - 1 || meta.endSec > segEnd + 1) {
+                throw new HttpError(400, "window outside segment");
+              }
               if (!seg.transcribed) {
                 const { transcribeChunk } = await import("@/lib/ai.server");
-                const lines = await transcribeChunk(file, Number(seg.start_sec), Number(seg.end_sec));
+                const lines = await transcribeChunk(file, meta.startSec, meta.endSec);
+                // The first window of a section starts the transcript over, so a resumed
+                // section never keeps lines from the attempt that failed.
+                const { data: tr } = await db
+                  .from("transcripts")
+                  .select("lines")
+                  .eq("job_id", meta.jobId)
+                  .eq("segment_idx", meta.idx)
+                  .maybeSingle();
+                const merged = [...(meta.win === 0 ? [] : ((tr?.lines ?? []) as TranscriptLine[])), ...lines].sort(
+                  (a, b) => a.start - b.start,
+                );
                 const { error } = await db.from("transcripts").upsert(
-                  { job_id: meta.jobId, user_id: job.user_id, segment_idx: meta.idx, start_sec: seg.start_sec, end_sec: seg.end_sec, text: lines.map((l) => l.text).join(" "), lines },
+                  {
+                    job_id: meta.jobId,
+                    user_id: job.user_id,
+                    segment_idx: meta.idx,
+                    start_sec: seg.start_sec,
+                    end_sec: seg.end_sec,
+                    text: merged.map((l) => l.text).join(" "),
+                    lines: merged,
+                  },
                   { onConflict: "job_id,segment_idx" },
                 );
                 if (error) throw new Error(error.message);
-                await db.from("job_segments").update({ transcribed: true }).eq("id", seg.id);
-                const { count } = await db.from("job_segments").select("id", { count: "exact", head: true }).eq("job_id", meta.jobId).eq("transcribed", true);
-                await updateJob(meta.jobId, { stage: "transcribing", segments_transcribed: count ?? 0 });
+                if (meta.final) {
+                  await db.from("job_segments").update({ transcribed: true }).eq("id", seg.id);
+                  const { count } = await db.from("job_segments").select("id", { count: "exact", head: true }).eq("job_id", meta.jobId).eq("transcribed", true);
+                  await updateJob(meta.jobId, { stage: "transcribing", segments_transcribed: count ?? 0 });
+                }
               }
               return Response.json({ ok: true });
             }

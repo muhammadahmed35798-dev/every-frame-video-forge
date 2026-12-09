@@ -83,7 +83,20 @@ export async function findMoments(args: {
     if (ev.type === "response.output_text.delta") out += ev.delta;
   }
   const parsed = JSON.parse(out) as { moments: RawMoment[] };
-  return parsed.moments.filter(
-    (m) => m.start >= args.segStart - 1 && m.start < args.segEnd && m.end > m.start,
-  );
+  const span = args.segEnd - args.segStart;
+  return parsed.moments
+    .map((m) => ({
+      ...m,
+      start: Math.max(args.segStart, Math.min(m.start, args.segEnd)),
+      end: Math.min(args.segEnd, Math.max(m.end, args.segStart)),
+    }))
+    .filter((m) => {
+      if (m.end - m.start <= 0) return false;
+      // A moment spanning (almost) the whole section means the model echoed the section
+      // bounds instead of picking a moment — never a usable clip.
+      if (m.end - m.start >= span * 0.9) return false;
+      if (m.end - m.start < args.minClip * 0.5) return false;
+      if (m.end - m.start > args.maxClip * 1.6) return false;
+      return m.start >= args.segStart - 1 && m.start < args.segEnd;
+    });
 }
