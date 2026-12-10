@@ -3,8 +3,9 @@ import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
-import { UploadCloud, FileVideo } from "lucide-react";
-import { createVideo, markUploaded, startJob } from "@/lib/videos.functions";
+import { UploadCloud, FileVideo, Link2, Loader2 } from "lucide-react";
+import { createVideo, createLinkJob, markUploaded, startJob } from "@/lib/videos.functions";
+import { normalizeVideoUrl } from "@/lib/video-links";
 import { effectiveMaxUploadBytes, formatBytes, formatTime } from "@/lib/clip-selection";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -13,7 +14,7 @@ import { Progress } from "@/components/ui/progress";
 import { settingsQuery } from "@/lib/queries";
 
 export const Route = createFileRoute("/_authenticated/upload")({
-  head: () => ({ meta: [{ title: "Upload — ClipMind AI" }, { name: "description", content: "Upload a long video and choose how many clips you want." }, { property: "og:title", content: "Upload — ClipMind AI" }, { property: "og:description", content: "Upload a long video and choose how many clips you want." }, { property: "og:type", content: "website" }, { name: "twitter:card", content: "summary" }] }),
+  head: () => ({ meta: [{ title: "Upload or video link — ClipMind AI" }, { name: "description", content: "Upload a long video or paste a public video link and choose how many clips you want." }, { property: "og:title", content: "Upload or video link — ClipMind AI" }, { property: "og:description", content: "Generate clips from a file, public YouTube video, or direct video link." }, { property: "og:type", content: "website" }, { name: "twitter:card", content: "summary" }] }),
   loader: ({ context }) => context.queryClient.ensureQueryData(settingsQuery),
   component: UploadPage,
 });
@@ -48,9 +49,13 @@ function UploadPage() {
   const [drag, setDrag] = useState(false);
   const [count, setCount] = useState<number>(settings.defaultClipCount);
   const [custom, setCustom] = useState(!PRESETS.includes(settings.defaultClipCount));
+  const [mode, setMode] = useState<"file" | "link">("file");
+  const [url, setUrl] = useState("");
+  const [linkError, setLinkError] = useState<string | null>(null);
   const create = useServerFn(createVideo);
   const mark = useServerFn(markUploaded);
   const start = useServerFn(startJob);
+  const startLink = useServerFn(createLinkJob);
   const maxBytes = effectiveMaxUploadBytes(settings.maxUploadGb);
 
   async function pick(f: File) {
@@ -102,31 +107,53 @@ function UploadPage() {
   }
 
   const gen = useMutation({
-    mutationFn: () => start({ data: { videoId: uploaded!.videoId, clipCount: count } }),
+    mutationFn: () => {
+      if (!uploaded) throw new Error("Upload a video first.");
+      return start({ data: { videoId: uploaded.videoId, clipCount: count } });
+    },
     onSuccess: (r) => navigate({ to: "/jobs/$jobId", params: { jobId: r.jobId } }),
     onError: (e) => toast.error(e.message),
+  });
+  const linkGen = useMutation({
+    mutationFn: () => startLink({ data: { url: normalizeVideoUrl(url).url, clipCount: count } }),
+    onSuccess: (r) => navigate({ to: "/jobs/$jobId", params: { jobId: r.jobId } }),
+    onError: (e) => setLinkError(e.message),
   });
 
   return (
     <div className="mx-auto grid max-w-2xl gap-6">
       <div>
-        <h1 className="text-3xl font-semibold">Upload a video</h1>
+        <h1 className="text-3xl font-semibold">Add a video</h1>
         <p className="mt-1 text-sm text-muted-foreground">Any length — up to 10 hours and beyond. Limit: {formatBytes(maxBytes)} per file.</p>
       </div>
 
-      <button
+      <div className="grid grid-cols-2 gap-2" role="tablist" aria-label="Video source">
+        <Button type="button" role="tab" aria-selected={mode === "file"} aria-controls="file-source" id="file-tab" variant={mode === "file" ? "secondary" : "ghost"} disabled={uploading || linkGen.isPending || gen.isPending} onClick={() => setMode("file")}><UploadCloud />Upload file</Button>
+        <Button type="button" role="tab" aria-selected={mode === "link"} aria-controls="link-source" id="link-tab" variant={mode === "link" ? "secondary" : "ghost"} disabled={uploading || linkGen.isPending || gen.isPending} onClick={() => setMode("link")}><Link2 />Video link</Button>
+      </div>
+
+      {mode === "link" && <div id="link-source" role="tabpanel" aria-labelledby="link-tab" className="grid gap-3">
+        <label htmlFor="video-url" className="text-sm font-medium">Video link</label>
+        <Input id="video-url" type="url" placeholder="https://www.youtube.com/watch?v=…" value={url} disabled={linkGen.isPending} aria-invalid={!!linkError} aria-describedby={linkError ? "link-error" : "link-sources"} onChange={(e) => { setUrl(e.target.value); setLinkError(null); }} />
+        <p id="link-sources" className="text-xs text-muted-foreground">Public YouTube videos or direct video files (MP4, MOV, WebM…). Only use videos you own or have permission to clip.</p>
+        {linkError && <p id="link-error" role="alert" className="break-words text-sm text-destructive">{linkError}</p>}
+      </div>}
+
+      {mode === "file" && <div id="file-source" role="tabpanel" aria-labelledby="file-tab" className="grid gap-6">
+      <Button
         type="button"
         onClick={() => inputRef.current?.click()}
         onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
         onDragLeave={() => setDrag(false)}
         onDrop={(e) => { e.preventDefault(); setDrag(false); const f = e.dataTransfer.files[0]; if (f) void pick(f); }}
         disabled={uploading}
-        className={`flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed p-12 text-center transition-colors ${drag ? "border-primary bg-primary/10" : "border-border bg-card hover:border-primary/60"}`}
+        variant="ghost"
+        className={`h-auto w-full flex-col gap-3 whitespace-normal rounded-lg border-2 border-dashed px-5 py-10 text-center transition-colors ${drag ? "border-primary bg-primary/10" : "border-border bg-card hover:border-primary/60"}`}
       >
         <UploadCloud className="size-10 text-accent" />
         <span className="font-medium">Drag and drop a video, or browse files</span>
         <span className="text-xs text-muted-foreground">MP4, MOV, MKV, WebM, AVI and other common formats</span>
-      </button>
+      </Button>
       <input ref={inputRef} type="file" accept="video/*,.mkv,.mov,.mp4,.webm,.avi,.m4v,.ts,.mts" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void pick(f); e.target.value = ""; }} />
 
       {file && (
@@ -142,20 +169,21 @@ function UploadPage() {
           {!uploaded && <Button onClick={upload} disabled={uploading} className="bg-brand text-primary-foreground">{uploading ? "Uploading…" : "Upload video"}</Button>}
         </div>
       )}
+      </div>}
 
-      {uploaded && (
-        <div className="grid gap-4 rounded-2xl border border-border bg-card p-5">
+      {(mode === "link" || uploaded) && (
+        <div className="grid gap-4 border-t border-border pt-5">
           <h2 className="text-lg font-semibold">How many clips do you want?</h2>
           <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Number of clips">
             {PRESETS.map((n) => (
-              <button key={n} type="button" role="radio" aria-checked={!custom && count === n} onClick={() => { setCustom(false); setCount(n); }}
-                className={`rounded-lg border px-4 py-2 text-sm ${!custom && count === n ? "border-primary bg-primary/15 text-foreground" : "border-border text-muted-foreground hover:text-foreground"}`}>{n} Clips</button>
+              <Button key={n} type="button" variant="outline" disabled={linkGen.isPending || gen.isPending} role="radio" aria-checked={!custom && count === n} onClick={() => { setCustom(false); setCount(n); }}
+                className={`rounded-lg border px-4 py-2 text-sm ${!custom && count === n ? "border-primary bg-primary/15 text-foreground" : "border-border text-muted-foreground hover:text-foreground"}`}>{n} Clips</Button>
             ))}
-            <button type="button" role="radio" aria-checked={custom} onClick={() => setCustom(true)}
-              className={`rounded-lg border px-4 py-2 text-sm ${custom ? "border-primary bg-primary/15" : "border-border text-muted-foreground hover:text-foreground"}`}>Custom Number</button>
+            <Button type="button" variant="outline" disabled={linkGen.isPending || gen.isPending} role="radio" aria-checked={custom} onClick={() => setCustom(true)}
+              className={`rounded-lg border px-4 py-2 text-sm ${custom ? "border-primary bg-primary/15" : "border-border text-muted-foreground hover:text-foreground"}`}>Custom Number</Button>
           </div>
-          {custom && <Input type="number" min={1} max={100} aria-label="Custom number of clips" value={count} onChange={(e) => setCount(Math.max(1, Math.min(100, Number(e.target.value) || 1)))} className="w-32" />}
-          <Button size="lg" onClick={() => gen.mutate()} disabled={gen.isPending} className="bg-brand shadow-glow text-primary-foreground">Generate Clips</Button>
+          {custom && <Input type="number" min={1} max={100} disabled={linkGen.isPending || gen.isPending} aria-label="Custom number of clips" value={count} onChange={(e) => setCount(Math.max(1, Math.min(100, Number(e.target.value) || 1)))} className="w-32" />}
+          <Button size="lg" onClick={() => mode === "link" ? linkGen.mutate() : gen.mutate()} disabled={gen.isPending || linkGen.isPending || (mode === "link" && !url.trim())} className="bg-brand shadow-glow text-primary-foreground">{linkGen.isPending || gen.isPending ? <><Loader2 className="animate-spin" />Starting…</> : "Generate Clips"}</Button>
         </div>
       )}
     </div>

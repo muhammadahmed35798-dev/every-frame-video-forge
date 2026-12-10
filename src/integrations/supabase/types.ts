@@ -350,6 +350,7 @@ export type Database = {
           id: string
           mime_type: string | null
           size_bytes: number
+          source_url: string | null
           storage_path: string
           updated_at: string
           upload_status: string
@@ -364,6 +365,7 @@ export type Database = {
           id?: string
           mime_type?: string | null
           size_bytes: number
+          source_url?: string | null
           storage_path: string
           updated_at?: string
           upload_status?: string
@@ -377,6 +379,7 @@ export type Database = {
           id?: string
           mime_type?: string | null
           size_bytes?: number
+          source_url?: string | null
           storage_path?: string
           updated_at?: string
           upload_status?: string
@@ -391,6 +394,42 @@ export type Database = {
     Functions: {
       claim_next_job: {
         Args: { _lease_seconds: number; _worker: string }
+        Returns: {
+          attempts: number
+          clips_extracted: number
+          clips_selected: number
+          completed_at: string | null
+          created_at: string
+          error: string | null
+          id: string
+          lease_expires_at: string | null
+          progress: number
+          requested_clips: number
+          result_note: string | null
+          segment_count: number
+          segments_analyzed: number
+          segments_transcribed: number
+          stage: string
+          started_at: string | null
+          status: string
+          updated_at: string
+          user_id: string
+          video_id: string
+          worker_id: string | null
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "video_jobs"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
+      claim_next_job_v2: {
+        Args: {
+          _lease_seconds: number
+          _supports_links: boolean
+          _worker: string
+        }
         Returns: {
           attempts: number
           clips_extracted: number

@@ -2,8 +2,31 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { effectiveMaxUploadBytes } from "./clip-selection";
+import { normalizeVideoUrl } from "./video-links";
 
 const VIDEO_EXT = /\.(mp4|mov|mkv|webm|avi|m4v|mpg|mpeg|wmv|flv|ts|mts|3gp)$/i;
+
+/** Link sources are downloaded on the external worker, never during an app request. */
+export const createLinkJob = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d) => z.object({ url: z.string().trim().min(1).max(4096), clipCount: z.number().int().min(1).max(100) }).parse(d))
+  .handler(async ({ data, context }) => {
+    const source = normalizeVideoUrl(data.url);
+    const id = crypto.randomUUID();
+    const { error } = await context.supabase.from("videos").insert({
+      id, user_id: context.userId, file_name: source.fileName, size_bytes: 0,
+      source_url: source.url, storage_path: `${context.userId}/${id}/source.mp4`, upload_status: "linked",
+    });
+    if (error) throw new Error(error.message);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: job, error: jobError } = await supabaseAdmin.from("video_jobs")
+      .insert({ video_id: id, user_id: context.userId, requested_clips: data.clipCount }).select("id").single();
+    if (jobError || !job) {
+      await context.supabase.from("videos").delete().eq("id", id);
+      throw new Error(jobError?.message ?? "Could not queue this video link.");
+    }
+    return { jobId: job.id };
+  });
 
 export const getSettings = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])

@@ -8,6 +8,20 @@
       "when": 1796500576304,
       "tag": "0000_clipmind_core",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796927048521,
+      "tag": "0001_video_link_sources",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796927110779,
+      "tag": "0002_link_capable_job_claims",
+      "breakpoints": true
     }
   ]
 }

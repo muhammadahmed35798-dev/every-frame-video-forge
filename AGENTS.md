@@ -37,3 +37,5 @@ use the editor.
 - Uploads go straight from the browser to storage with resumable (tus) uploads; limits are file-size only (user setting, capped by storage capacity), never duration.
 - Job progress shown in the UI comes only from job counters written by the backend (`computeProgress`), never timers.
 - Selection logic lives in `src/lib/clip-selection.ts` with tests in `src/test/clip-selection.test.ts`.
+- Video-link validation is shared from `worker/video-links.mjs`; downloads live in `worker/download-source.mjs` with public-only pinned DNS, bounded bytes, and a guarded proxy for yt-dlp. Why: link imports must not expose the worker's private network or process video inside app requests.
+- Link jobs require the worker's `video_links` claim capability; legacy workers claim only file uploads. Why: deployed older workers cannot process link sources safely.

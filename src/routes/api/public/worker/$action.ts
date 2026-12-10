@@ -1,7 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import { verifyWorker } from "@/lib/worker.server";
-import { computeProgress, planSegments, planWindows, selectMoments, snapToLines, type TranscriptLine } from "@/lib/clip-selection";
+import { computeProgress, effectiveMaxUploadBytes, planSegments, planWindows, selectMoments, snapToLines, type TranscriptLine } from "@/lib/clip-selection";
+import { assertSourceSize } from "@/lib/video-links";
 
 const LEASE_SECONDS = 600;
 
@@ -38,23 +39,41 @@ export const Route = createFileRoute("/api/public/worker/$action")({
         try {
           switch (params.action) {
             case "claim": {
-              const { workerId } = z.object({ workerId: z.string().min(1).max(100) }).parse(await request.json());
-              const { data, error } = await db.rpc("claim_next_job", { _worker: workerId, _lease_seconds: LEASE_SECONDS });
+              const { workerId, capabilities } = z.object({ workerId: z.string().min(1).max(100), capabilities: z.array(z.string().max(50)).max(10).default([]) }).parse(await request.json());
+              const { data, error } = capabilities.includes("video_links")
+                ? await db.rpc("claim_next_job_v2", { _worker: workerId, _lease_seconds: LEASE_SECONDS, _supports_links: true })
+                : await db.rpc("claim_next_job", { _worker: workerId, _lease_seconds: LEASE_SECONDS });
               if (error) throw new Error(error.message);
               const job = data?.[0];
               if (!job) return Response.json({ job: null });
               const { data: video } = await db.from("videos").select("*").eq("id", job.video_id).single();
               if (!video) throw new Error("Video missing");
-              const { data: signed, error: sErr } = await db.storage.from("videos").createSignedUrl(video.storage_path, 60 * 60 * 24);
-              if (sErr) throw new Error(sErr.message);
+              let downloadUrl: string | null = null;
+              if (!video.source_url) {
+                const { data: signed, error: sErr } = await db.storage.from("videos").createSignedUrl(video.storage_path, 60 * 60 * 24);
+                if (sErr || !signed) throw new Error(sErr?.message ?? "Video download unavailable");
+                downloadUrl = signed.signedUrl;
+              }
               const { data: segments } = await db.from("job_segments").select("idx,start_sec,end_sec,transcribed,analyzed").eq("job_id", job.id).order("idx");
               const { data: settings } = await db.from("user_settings").select("*").eq("user_id", job.user_id).maybeSingle();
               return Response.json({
                 job,
-                video: { id: video.id, fileName: video.file_name, sizeBytes: video.size_bytes, durationSeconds: video.duration_seconds, downloadUrl: signed.signedUrl },
+                video: { id: video.id, fileName: video.file_name, sizeBytes: video.size_bytes, durationSeconds: video.duration_seconds, downloadUrl, sourceUrl: video.source_url },
                 segments: segments ?? [],
-                settings: { minClip: settings?.min_clip_seconds ?? 20, maxClip: settings?.max_clip_seconds ?? 90 },
+                settings: { minClip: settings?.min_clip_seconds ?? 20, maxClip: settings?.max_clip_seconds ?? 90, maxSourceBytes: effectiveMaxUploadBytes(settings ? Number(settings.max_upload_gb) : null) },
               });
+            }
+            case "source-ready": {
+              const b = z.object({ jobId: z.string().uuid(), sizeBytes: z.number().int().positive() }).parse(await request.json());
+              const job = await assertRunning(b.jobId);
+              const { data: video } = await db.from("videos").select("source_url").eq("id", job.video_id).single();
+              if (!video?.source_url) throw new HttpError(400, "Not a link source");
+              const { data: settings } = await db.from("user_settings").select("max_upload_gb").eq("user_id", job.user_id).maybeSingle();
+              try { assertSourceSize(b.sizeBytes, effectiveMaxUploadBytes(settings ? Number(settings.max_upload_gb) : null)); }
+              catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "Invalid source size"); }
+              const { error } = await db.from("videos").update({ size_bytes: b.sizeBytes, updated_at: new Date().toISOString() }).eq("id", job.video_id);
+              if (error) throw new Error(error.message);
+              return Response.json({ ok: true });
             }
             case "stage": {
               const b = z.object({ jobId: z.string().uuid(), stage: z.enum(["preparing", "extracting_audio", "transcribing", "analyzing", "identifying", "ranking", "extracting_clips"]) }).parse(await request.json());

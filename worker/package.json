@@ -3,5 +3,5 @@
   "private": true,
   "type": "module",
   "engines": { "node": ">=20" },
-  "scripts": { "start": "node worker.mjs" }
+  "scripts": { "start": "node worker.mjs", "test": "node --test download-source.test.mjs" }
 }

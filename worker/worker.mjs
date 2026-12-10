@@ -8,6 +8,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import os from "node:os";
+import { downloadSource } from "./download-source.mjs";
 
 const APP_URL = (process.env.APP_URL ?? "").replace(/\/$/, "");
 const KEY = process.env.WORKER_API_KEY ?? "";
@@ -97,7 +98,17 @@ async function processJob({ job, video, settings }) {
   try {
     // 1. Download the source to disk (streamed, never held in memory).
     await api("stage", { jobId: job.id, stage: "preparing" });
-    const src = path.join(dir, "source" + (path.extname(video.fileName) || ".mp4"));
+    let src = path.join(dir, "source" + (path.extname(video.fileName) || ".mp4"));
+    if (video.sourceUrl) {
+      const fs = await statfs(WORK_DIR);
+      const maxBytes = Number(settings.maxSourceBytes ?? 5 * 1024 ** 3);
+      // Reserve space for clips as well; adapt the download cap to available disk.
+      const available = Math.floor(fs.bavail * fs.bsize / 1.3);
+      if (available <= 0) throw Object.assign(new Error("Not enough disk space on the worker for this video"), { retryable: false });
+      const downloaded = await downloadSource(video.sourceUrl, dir, Math.min(maxBytes, available));
+      src = downloaded.path;
+      await api("source-ready", { jobId: job.id, sizeBytes: downloaded.size });
+    } else {
     const have = await stat(src).then((s) => s.size).catch(() => 0);
     if (have !== Number(video.sizeBytes)) {
       const fs = await statfs(WORK_DIR);
@@ -106,6 +117,7 @@ async function processJob({ job, video, settings }) {
       const res = await fetch(video.downloadUrl);
       if (!res.ok || !res.body) throw new Error(`download failed ${res.status}`);
       await pipeline(Readable.fromWeb(res.body), createWriteStream(src));
+    }
     }
 
     // 2. Measure real duration and plan sections (no duration limit).
@@ -181,7 +193,7 @@ async function main() {
   console.log(`ClipMind worker ${WORKER_ID} polling ${APP_URL}`);
   for (;;) {
     try {
-      const claimed = await api("claim", { workerId: WORKER_ID });
+      const claimed = await api("claim", { workerId: WORKER_ID, capabilities: ["video_links"] });
       if (claimed.job) { await processJob(claimed); continue; }
     } catch (e) { console.error("poll error:", e.message); }
     await sleep(10_000);
